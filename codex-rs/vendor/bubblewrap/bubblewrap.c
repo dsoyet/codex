@@ -3328,11 +3328,25 @@ main (int    argc,
   if (mount (NULL, "/", NULL, MS_SILENT | MS_SLAVE | MS_REC, NULL) < 0)
     die_with_mount_error ("Failed to make / slave");
 
+  old_cwd = get_current_dir_name ();
+
+  /* M19 runs directly on initramfs. Linux cannot pivot away from the
+   * initial rootfs. In this private mount namespace only, put a recursive
+   * clone on top of it and follow it as the process root. Moving it onto /
+   * is necessary for the subsequent --disable-userns unshare as well.
+   * Keep both normal pivots, mount policy and namespace checks intact. */
+  if (!is_privileged && access ("/usr/lib/m19-profile", F_OK) == 0)
+    {
+      if (mount ("/", base_path, NULL, MS_BIND | MS_REC, NULL) != 0 ||
+          chdir (base_path) != 0 ||
+          mount (".", "/", NULL, MS_MOVE, NULL) != 0 ||
+          chroot (".") != 0)
+        die_with_error ("setting up initramfs root");
+    }
+
   /* Create a tmpfs which we will use as / in the namespace */
   if (mount ("tmpfs", base_path, "tmpfs", MS_NODEV | MS_NOSUID, NULL) != 0)
     die_with_mount_error ("Failed to mount tmpfs");
-
-  old_cwd = get_current_dir_name ();
 
   /* Chdir to the new root tmpfs mount. This will be the CWD during
      the entire setup. Access old or new root via "oldroot" and "newroot". */
