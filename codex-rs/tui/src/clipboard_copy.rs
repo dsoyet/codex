@@ -10,10 +10,7 @@
 //!    to the Windows clipboard through PowerShell if `arboard` fails. Finally, fall
 //!    back to terminal-mediated copy if no native/WSL clipboard path succeeds.
 //!
-//! On Linux, X11 and some Wayland compositors require the process that wrote the
-//! clipboard to keep its handle open. `ClipboardLease` wraps the `arboard::Clipboard`
-//! so callers can store it for the lifetime of the TUI. On other platforms the lease
-//! is always `None`.
+//! The Wayland backend serves the selection on its own background thread.
 //!
 //! The module is intentionally narrow: text copy only, user-facing error strings,
 //! no reusable clipboard abstraction. Image paste lives in `clipboard_paste`.
@@ -52,33 +49,13 @@ pub(crate) fn copy_to_clipboard(text: &str) -> Result<Option<ClipboardLease>, St
     )
 }
 
-/// Keeps a platform clipboard owner alive when the backend requires one.
-///
-/// On Linux/X11 and some Wayland compositors, clipboard contents are served by the
-/// owning process. Dropping the `arboard::Clipboard` before the user pastes causes
-/// the content to vanish. Store this lease on the widget that triggered the copy so
-/// the handle lives as long as the TUI does. On non-Linux native paths and OSC 52
-/// paths the lease is `None` — those backends do not require process-lifetime
-/// ownership.
-pub(crate) struct ClipboardLease {
-    #[cfg(target_os = "linux")]
-    _clipboard: Option<arboard::Clipboard>,
-}
+/// Token for backends that retain clipboard ownership.
+pub(crate) struct ClipboardLease;
 
+#[cfg(test)]
 impl ClipboardLease {
-    #[cfg(target_os = "linux")]
-    fn native_linux(clipboard: arboard::Clipboard) -> Self {
-        Self {
-            _clipboard: Some(clipboard),
-        }
-    }
-
-    #[cfg(test)]
     pub(crate) fn test() -> Self {
-        Self {
-            #[cfg(target_os = "linux")]
-            _clipboard: None,
-        }
+        Self
     }
 }
 
@@ -238,20 +215,15 @@ fn arboard_copy(text: &str) -> Result<Option<ClipboardLease>, String> {
     Ok(None)
 }
 
-/// Run arboard with stderr suppressed.
-///
-/// On Linux/X11 and some Wayland setups, clipboard contents are served by the
-/// process that last wrote them. Keep the `Clipboard` alive so the copied text
-/// remains pasteable while the TUI is running.
 #[cfg(target_os = "linux")]
 fn arboard_copy(text: &str) -> Result<Option<ClipboardLease>, String> {
+    use wl_clipboard_rs::copy::{MimeType, Options, Source};
     let _guard = SuppressStderr::new();
-    let mut clipboard =
-        arboard::Clipboard::new().map_err(|e| format!("clipboard unavailable: {e}"))?;
-    clipboard
-        .set_text(text)
-        .map_err(|e| format!("failed to set clipboard text: {e}"))?;
-    Ok(Some(ClipboardLease::native_linux(clipboard)))
+    let data = Source::Bytes(text.as_bytes().into());
+    Options::new()
+        .copy(data, MimeType::Text)
+        .map_err(|e| format!("failed to set Wayland clipboard text: {e}"))?;
+    Ok(None)
 }
 
 #[cfg(target_os = "android")]

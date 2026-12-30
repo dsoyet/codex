@@ -46,9 +46,8 @@ pub struct PastedImageInfo {
     pub encoded_format: EncodedImageFormat, // Always PNG for now.
 }
 
-/// Capture image from system clipboard, encode to PNG, and return bytes + info.
-#[cfg(not(target_os = "android"))]
-pub fn paste_image_as_png() -> Result<(Vec<u8>, PastedImageInfo), PasteImageError> {
+#[cfg(not(any(target_os = "android", target_os = "linux")))]
+fn read_image() -> Result<image::DynamicImage, PasteImageError> {
     let _span = tracing::debug_span!("paste_image_as_png").entered();
     tracing::debug!("attempting clipboard image read");
     let mut cb = arboard::Clipboard::new()
@@ -87,6 +86,52 @@ pub fn paste_image_as_png() -> Result<(Vec<u8>, PastedImageInfo), PasteImageErro
         image::DynamicImage::ImageRgba8(rgba_img)
     };
 
+    Ok(dyn_img)
+}
+
+#[cfg(target_os = "linux")]
+fn read_image() -> Result<image::DynamicImage, PasteImageError> {
+    use std::io::Read;
+    use wl_clipboard_rs::paste::{ClipboardType, MimeType, Seat, get_contents};
+
+    for mime in [
+        "text/uri-list",
+        "image/png",
+        "image/jpeg",
+        "image/webp",
+        "image/gif",
+    ] {
+        let Ok((mut pipe, _)) = get_contents(
+            ClipboardType::Regular,
+            Seat::Unspecified,
+            MimeType::Specific(mime),
+        ) else {
+            continue;
+        };
+        let mut bytes = Vec::new();
+        pipe.read_to_end(&mut bytes)
+            .map_err(|e| PasteImageError::IoError(e.to_string()))?;
+        if mime == "text/uri-list" {
+            for line in String::from_utf8_lossy(&bytes).lines() {
+                if let Ok(url) = url::Url::parse(line)
+                    && let Ok(path) = url.to_file_path()
+                    && let Ok(image) = image::open(path)
+                {
+                    return Ok(image);
+                }
+            }
+        } else if let Ok(image) = image::load_from_memory(&bytes) {
+            return Ok(image);
+        }
+    }
+    Err(PasteImageError::NoImage(
+        "no supported Wayland image".into(),
+    ))
+}
+
+#[cfg(not(target_os = "android"))]
+pub fn paste_image_as_png() -> Result<(Vec<u8>, PastedImageInfo), PasteImageError> {
+    let dyn_img = read_image()?;
     let mut png: Vec<u8> = Vec::new();
     {
         let span =
@@ -119,7 +164,7 @@ pub fn paste_image_as_png() -> Result<(Vec<u8>, PastedImageInfo), PasteImageErro
 /// Convenience: write to a temp file and return its path + info.
 #[cfg(not(target_os = "android"))]
 pub fn paste_image_to_temp_png() -> Result<(PathBuf, PastedImageInfo), PasteImageError> {
-    // First attempt: read image from system clipboard via arboard (native paths or image data).
+    // First attempt: read image from system clipboard (native paths or image data).
     match paste_image_as_png() {
         Ok((png, info)) => {
             // Create a unique temporary file with a .png suffix to avoid collisions.

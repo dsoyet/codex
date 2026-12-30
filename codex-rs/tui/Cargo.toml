@@ -144,11 +144,12 @@ windows-sys = { version = "0.52", features = [
 ] }
 winsplit = "0.1"
 
-# Clipboard support via `arboard` is not available on Android/Termux.
-# Only include it for non-Android targets so the crate builds on Android.
-[target.'cfg(not(target_os = "android"))'.dependencies]
-arboard = { workspace = true }
+# Linux runs directly on Wayland. Arboard also pulls in X11 unconditionally.
+[target.'cfg(target_os = "linux")'.dependencies]
+wl-clipboard-rs = "0.9"
 
+[target.'cfg(not(any(target_os = "android", target_os = "linux")))'.dependencies]
+arboard = { workspace = true }
 
 [dev-dependencies]
 codex-cli = { workspace = true }
